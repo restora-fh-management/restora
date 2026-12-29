@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="am">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RESTORA FH</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7f5;color:#17211b;font:16px/1.5 system-ui,sans-serif}
+header{background:#14231b;color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+nav{display:flex;overflow-x:auto;background:#fff;border-bottom:1px solid #e1e7e2;position:sticky;top:0}
+nav button{flex:1;white-space:nowrap;border:0;background:none;padding:13px 12px;font:inherit;color:#566}
+nav button.on{color:#176b45;font-weight:700;border-bottom:3px solid #176b45}
+main{padding:14px;max-width:700px;margin:auto}
+.card{background:#fff;border:1px solid #e1e7e2;border-radius:12px;padding:14px;margin-bottom:10px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+input,select,.btn{font:inherit;border-radius:9px;padding:11px;border:1px solid #cfd8d1}
+input,select{width:100%;margin:5px 0;background:#fff}
+.btn{background:#176b45;color:#fff;border:0;font-weight:700;cursor:pointer}.btn.light{background:#e8f4ed;color:#176b45}.btn.red{background:#fdecec;color:#a52a2a}
+.btn:disabled{opacity:.5}.full{width:100%;margin-top:8px}.muted{color:#6d7a71;font-size:13px}.late{border:2px solid #d33}
+#msg{position:fixed;left:10px;right:10px;bottom:14px;background:#14231b;color:#fff;padding:13px;border-radius:10px;display:none;z-index:9}
+</style>
+</head>
+<body>
+<div id="app"><main>በመጫን ላይ…</main></div>
+<div id="msg"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const app = document.getElementById('app');
+if (!window.supabase) app.innerHTML = '<main>ኢንተርኔትህን አረጋግጠህ ገጹን አድስ።</main>';
+const db = window.supabase.createClient('https://twjrtdblqxwyuwuazvnn.supabase.co', 'sb_publishable__ZotsKfrVDZk3AB_COTtGQ_V2NG_7co');
+
+let me, rest, tab, menu = [], orders = [], items = [], paid = new Set(), cart = {};
+let readySeen = null, busy = false, started = false;
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const br = n => Number(n || 0).toLocaleString('en-US') + ' ብር';
+const el = id => document.getElementById(id);
+const STATUS = {pending:'አዲስ', preparing:'እየተሠራ', ready:'ተዘጋጅቷል', served:'ደርሷል', cancelled:'ተሰርዟል'};
+const TABS = [
+  ['order','ማዘዣ',['waiter','manager','owner']],
+  ['list','ኦርደሮች',['waiter','manager','owner','cashier']],
+  ['kitchen','ኩሽና',['kitchen','manager','owner']],
+  ['cash','ካሸር',['cashier','manager','owner']],
+  ['menu','ሜኑ',['manager','owner']],
+  ['report','ሪፖርት',['manager','owner']]
+];
+const uuid = () => 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => (Math.random()*16|0).toString(16));
+
+function toast(t) {
+  const m = el('msg'); m.textContent = t; m.style.display = 'block';
+  clearTimeout(toast.t); toast.t = setTimeout(() => m.style.display = 'none', 5000);
+}
+
+function loginScreen(note = '') {
+  app.innerHTML = `<main><div class="card" style="margin-top:40px">
+    <h2>RESTORA FH</h2>
+    <form id="login">
+      <input id="email" type="email" placeholder="ኢሜይል" required>
+      <input id="pass" type="password" placeholder="ፓስወርድ" required>
+      <button class="btn full">ግባ</button>
+    </form><p class="muted">${esc(note)}</p></div></main>`;
+  el('login').onsubmit = async e => {
+    e.preventDefault();
+    const {error} = await db.auth.signInWithPassword({email: el('email').value.trim(), password: el('pass').value});
+    if (error) return toast('አልገባም፦ ኢሜይል ወይም ፓስወርድ ተሳስቷል ወይም ኢንተርኔት የለም');
+    start();
+  };
+}
+
+async function start() {
+  const {data: {session}} = await db.auth.getSession();
+  if (!session) return loginScreen();
+  const {data, error} = await db.from('restaurant_members').select('*')
+    .eq('user_id', session.user.id).eq('status', 'active').limit(1);
+  if (error) return loginScreen('ስህተት፦ ' + error.message);
+  if (!data.length) { await db.auth.signOut(); return loginScreen('ይህ አካውንት ገና አልተፈቀደም'); }
+  me = data[0];
+  const r = await db.from('restaurants').select('*').eq('id', me.restaurant_id).single();
+  rest = r.data || {name: ''};
+  tab = TABS.find(t => t[2].includes(me.role))[0];
+  await load(); draw();
+  if (started) return;
+  started = true;
+  db.channel('orders').on('postgres_changes', {event: '*', schema: 'public', table: 'orders'}, refresh).subscribe();
+  setInterval(refresh, 10000);
+}
+
+async function load() {
+  const rid = me.restaurant_id;
+  const [m, o] = await Promise.all([
+    db.from('menu_items').select('*').eq('restaurant_id', rid).order('name'),
+    db.from('orders').select('*').eq('restaurant_id', rid).order('created_at', {ascending: false}).limit(200)
+  ]);
+  if (m.error || o.error) return toast('መረጃ ማምጣት አልተቻለም');
+  menu = m.data; orders = o.data;
+  const ids = orders.map(x => x.id);
+  if (ids.length) {
+    const [i, p] = await Promise.all([
+      db.from('order_items').select('*').in('order_id', ids),
+      db.from('payments').select('order_id').eq('status', 'paid').in('order_id', ids)
+    ]);
+    items = i.data || []; paid = new Set((p.data || []).map(x => x.order_id));
+  }
+  notifyReady();
+}
+
+function notifyReady() {
+  const mine = orders.filter(o => o.status === 'ready' && o.waiter_user_id === me.user_id);
+  const fresh = readySeen ? mine.filter(o => !readySeen.has(o.id)) : [];
+  readySeen = new Set(mine.map(o => o.id));
+  if (fresh.length) {
+    toast('🔔 ተዘጋጅቷል፦ ' + fresh.map(place).join('፣ '));
+    navigator.vibrate?.([300, 150, 300]);
+  }
+}
+
+async function refresh() {
+  if (!me || busy) return;
+  busy = true;
+  try { await load(); if (!['order','menu'].includes(tab)) draw(); }
+  finally { busy = false; }
+}
+
+const place = o => o.order_type === 'dine_in' ? 'ጠረጴዛ ' + (o.table_number ?? '?') : 'ይዞ የሚሄድ';
+const lines = o => items.filter(i => i.order_id === o.id).map(i => `<div>${i.quantity} × ${esc(i.item_name)}</div>`).join('');
+const minutes = o => Math.floor((Date.now() - new Date(o.created_at)) / 60000);
+
+function card(o, buttons = '', late = false) {
+  return `<div class="card ${late ? 'late' : ''}">
+    <div class="row"><b>${esc(place(o))}</b><span>${STATUS[o.status]}</span></div>
+    <div class="muted">${esc(o.order_number)} · ${esc(o.waiter_name)} · ${new Date(o.created_at).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</div>
+    ${lines(o)}${o.notes ? `<div><i>${esc(o.notes)}</i></div>` : ''}
+    <div class="row"><b>${br(o.total)}</b><span class="muted">${paid.has(o.id) ? 'ተከፍሏል' : ''}</span></div>${buttons}</div>`;
+}
+const act = (label, call, cls = '') => `<button class="btn full ${cls}" onclick="${call}">${label}</button>`;
+const empty = '<div class="card muted">ምንም የለም</div>';
+
+function draw() {
+  const tabs = TABS.filter(t => t[2].includes(me.role));
+  app.innerHTML = `<header><b>${esc(rest.name)}</b><button class="btn light" onclick="logout()">ውጣ</button></header>
+    <nav>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="go('${t[0]}')">${t[1]}</button>`).join('')}</nav>
+    <main id="view"></main>`;
+  ({order: orderView, list: listView, kitchen: kitchenView, cash: cashView, menu: menuView, report: reportView})[tab]();
+}
+function go(t) { tab = t; draw(); }
+
+function orderView() {
+  const list = menu.filter(m => m.available);
+  el('view').innerHTML = `
+    <select id="type"><option value="dine_in">እዚሁ የሚበላ</option><option value="takeaway">ይዞ የሚሄድ</option></select>
+    <input id="table" type="number" min="1" inputmode="numeric" placeholder="የጠረጴዛ ቁጥር">
+    ${list.map(m => `<div class="card row"><div><b>${esc(m.name)}</b><div class="muted">${br(m.price)}${m.stock_qty == null ? '' : ' · የቀረ ' + m.stock_qty}</div></div>
+      <div class="row"><button class="btn light" onclick="add('${m.id}',-1)">−</button><b id="q-${m.id}">${cart[m.id] || 0}</b>
+      <button class="btn light" onclick="add('${m.id}',1)" ${m.stock_qty === 0 ? 'disabled' : ''}>+</button></div></div>`).join('') || '<div class="card muted">ሜኑ ባዶ ነው። «ሜኑ» ውስጥ እቃ ጨምር።</div>'}
+    <input id="note" placeholder="ማስታወሻ (ለምሳሌ ያለ ሽንኩርት)">
+    <button id="send" class="btn full" onclick="send()">ወደ ኩሽና ላክ · <span id="total"></span></button>`;
+  total();
+}
+function add(id, d) {
+  const m = menu.find(x => x.id === id);
+  let q = Math.max(0, (cart[id] || 0) + d);
+  if (m.stock_qty != null) q = Math.min(q, m.stock_qty);
+  cart[id] = q; el('q-' + id).textContent = q; total();
+}
+function total() {
+  el('total').textContent = br(menu.reduce((s, m) => s + (cart[m.id] || 0) * m.price, 0));
+}
+async function send() {
+  const list = Object.entries(cart).filter(([, q]) => q > 0).map(([id, qty]) => ({id, qty}));
+  if (!list.length) return toast('እቃ ምረጥ');
+  const type = el('type').value, table = parseInt(el('table').value, 10) || null;
+  if (type === 'dine_in' && !(table > 0)) return toast('የጠረጴዛ ቁጥር ጻፍ');
+  el('send').disabled = true;
+  const {error} = await db.rpc('create_order', {rid: me.restaurant_id, p_type: type,
+    p_table: type === 'dine_in' ? table : null, p_notes: el('note').value.trim() || null, items: list});
+  if (error) { el('send').disabled = false; return toast('አልተላከም፦ ' + error.message); }
+  cart = {}; await load(); tab = 'list'; draw(); toast('ተልኳል ✅');
+}
+
+function listView() {
+  const boss = ['owner','manager'].includes(me.role);
+  el('view').innerHTML = orders.map(o => {
+    let b = '';
+    if (o.status === 'ready' && (boss || o.waiter_user_id === me.user_id)) b += act('ለደንበኛ ደርሷል', `setStatus('${o.id}','served')`);
+    if (!paid.has(o.id) && o.status !== 'cancelled' && (boss || (o.status === 'pending' && o.waiter_user_id === me.user_id)))
+      b += act('ሰርዝ', `if(confirm('ይሰረዝ?'))setStatus('${o.id}','cancelled')`, 'red');
+    return card(o, b);
+  }).join('') || empty;
+}
+function kitchenView() {
+  const q = orders.filter(o => ['pending','preparing'].includes(o.status)).reverse();
+  el('view').innerHTML = q.map(o => card(o,
+    o.status === 'pending' ? act('መሥራት ጀምር', `setStatus('${o.id}','preparing')`) : act('ተዘጋጅቷል', `setStatus('${o.id}','ready')`),
+    minutes(o) >= 20)).join('') || empty;
+}
+async function setStatus(id, s) {
+  const {error} = await db.rpc('set_order_status', {oid: id, new_status: s});
+  if (error) toast('አልተቻለም፦ ' + error.message);
+  await load(); draw();
+}
+
+function cashView() {
+  const q = orders.filter(o => o.status !== 'cancelled' && !paid.has(o.id));
+  el('view').innerHTML = q.map(o => card(o,
+    `<select id="pm-${o.id}"><option value="cash">ጥሬ ገንዘብ</option><option value="telebirr">ቴሌብር</option><option value="bank_transfer">ባንክ</option><option value="card">ካርድ</option><option value="other">ሌላ</option></select>` +
+    act('ክፍያ ተቀብያለሁ', `pay('${o.id}')`))).join('') || empty;
+}
+async function pay(id) {
+  const method = el('pm-' + id).value;
+  if (!confirm('ክፍያው ይመዝገብ?')) return;
+  const {error} = await db.rpc('pay_order', {oid: id, p_method: method});
+  if (error) toast('አልተቻለም፦ ' + error.message); else toast('ተከፍሏል ✅');
+  await load(); draw();
+}
+
+function menuView() {
+  el('view').innerHTML = `<form class="card" id="new">
+      <b>አዲስ እቃ</b>
+      <input id="n" placeholder="ስም" required>
+      <input id="p" type="number" min="0" step="0.01" placeholder="ዋጋ (ብር)" required>
+      <input id="s" type="number" min="0" placeholder="ብዛት (ባዶ ከሆነ አይቆጠርም)">
+      <button class="btn full">ጨምር</button></form>
+    ${menu.map(m => `<div class="card"><div class="row"><b>${esc(m.name)}</b><span>${br(m.price)}</span></div>
+      <div class="muted">${m.available ? 'ይሸጣል' : 'ተደብቋል'}${m.stock_qty == null ? '' : ' · የቀረ ' + m.stock_qty}</div>
+      <div class="row"><button class="btn light full" onclick="stock('${m.id}')">ብዛት ቀይር</button>
+      <button class="btn light full" onclick="update('${m.id}',{available:${!m.available}})">${m.available ? 'ደብቅ' : 'አሳይ'}</button></div></div>`).join('')}`;
+  el('new').onsubmit = async e => {
+    e.preventDefault();
+    const s = el('s').value;
+    const {error} = await db.from('menu_items').insert({id: uuid(), restaurant_id: me.restaurant_id,
+      name: el('n').value.trim(), price: Number(el('p').value), available: true,
+      stock_qty: s === '' ? null : parseInt(s, 10), created_at: new Date().toISOString()});
+    if (error) return toast('አልተጨመረም፦ ' + error.message);
+    await load(); draw(); toast('ተጨምሯል ✅');
+  };
+}
+async function update(id, change) {
+  const {error} = await db.from('menu_items').update(change).eq('id', id);
+  if (error) toast('አልተቀየረም፦ ' + error.message);
+  await load(); draw();
+}
+function stock(id) {
+  const v = prompt('አዲሱ ብዛት (ባዶ = አይቆጠርም)');
+  if (v === null) return;
+  if (v.trim() !== '' && !/^\d+$/.test(v.trim())) return toast('ቁጥር ብቻ ጻፍ');
+  update(id, {stock_qty: v.trim() === '' ? null : Number(v)});
+}
+
+function reportView() {
+  const day = new Date().toDateString();
+  const today = orders.filter(o => new Date(o.created_at).toDateString() === day && o.status !== 'cancelled');
+  const sales = today.filter(o => paid.has(o.id)).reduce((s, o) => s + Number(o.total), 0);
+  const avg = key => {
+    const t = today.filter(o => o[key] && (key === 'ready_at' || o.ready_at))
+      .map(o => (new Date(o[key]) - new Date(key === 'ready_at' ? o.created_at : o.ready_at)) / 60000);
+    return t.length ? (t.reduce((a, b) => a + b, 0) / t.length).toFixed(1) + ' ደቂቃ' : '—';
+  };
+  const count = {};
+  items.filter(i => today.some(o => o.id === i.order_id)).forEach(i => count[i.item_name] = (count[i.item_name] || 0) + i.quantity);
+  const top = Object.entries(count).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  el('view').innerHTML = [['የዛሬ የተከፈለ ሽያጭ', br(sales)], ['የዛሬ ኦርደሮች', today.length],
+    ['ለማዘጋጀት በአማካይ', avg('ready_at')], ['ለማድረስ በአማካይ', avg('served_at')]]
+    .map(([k, v]) => `<div class="card row"><span>${k}</span><b>${v}</b></div>`).join('') +
+    `<div class="card"><b>በብዛት የታዘዙ</b>${top.map(([n, q]) => `<div class="row"><span>${esc(n)}</span><b>${q}</b></div>`).join('') || '<div class="muted">ገና የለም</div>'}</div>`;
+}
+
+async function logout() { await db.auth.signOut(); location.reload(); }
+start();
+</script>
+</body>
+</html>
