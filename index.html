@@ -29,7 +29,7 @@ const app = document.getElementById('app');
 if (!window.supabase) app.innerHTML = '<main>ኢንተርኔትህን አረጋግጠህ ገጹን አድስ።</main>';
 const db = window.supabase.createClient('https://twjrtdblqxwyuwuazvnn.supabase.co', 'sb_publishable__ZotsKfrVDZk3AB_COTtGQ_V2NG_7co');
 
-let staff = [], me, rest, tab, menu = [], orders = [], items = [], paid = new Set(), cart = {};
+let admin = false, shops = [], staff = [], me, rest, tab, menu = [], orders = [], items = [], paid = new Set(), cart = {};
 let readySeen = null, busy = false, started = false;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -84,13 +84,15 @@ function joinScreen(user) {
     <h3>ወደ ሬስቶራንት ተቀላቀል</h3>
     <input id="jn" placeholder="ሙሉ ስም" required>
     <input id="jp" inputmode="tel" placeholder="ስልክ ቁጥር" value="${esc(user.email.endsWith('@staff.restora-fh.com') ? user.email.split('@')[0] : '')}" required>
-    <select id="jr"><option value="waiter">ዌይተር</option><option value="kitchen">ኩሽና</option><option value="cashier">ካሸር</option><option value="manager">ማናጀር</option></select>
-    <input id="jc" placeholder="የሬስቶራንት ኮድ" required>
+    <select id="jr"><option value="waiter">ዌይተር</option><option value="kitchen">ኩሽና</option><option value="cashier">ካሸር</option><option value="manager">ማናጀር</option><option value="owner">ባለቤት (መጋበዣ ኮድ)</option></select>
+    <input id="jc" placeholder="የሬስቶራንት ወይም መጋበዣ ኮድ" required>
     <button class="btn full">ጥያቄ ላክ</button>
     <button type="button" class="btn light full" onclick="logout()">ውጣ</button></form></main>`;
   el('join').onsubmit = async e => {
     e.preventDefault();
-    const {error} = await db.rpc('request_join', {code: el('jc').value, p_name: el('jn').value, p_phone: el('jp').value, p_role: el('jr').value});
+    const role = el('jr').value, who = {p_name: el('jn').value, p_phone: el('jp').value};
+    const {error} = role === 'owner' ? await db.rpc('claim_owner', {p_code: el('jc').value, ...who})
+      : await db.rpc('request_join', {code: el('jc').value, p_role: role, ...who});
     if (error) return toast('አልተላከም፦ ' + error.message);
     start();
   };
@@ -116,7 +118,9 @@ async function start() {
   if (blocked(data[0])) return waitScreen(blocked(data[0]));
   me = data[0];
   const r = await db.from('restaurants').select('*').eq('id', me.restaurant_id).single();
-  rest = r.data || {name: ''};
+  if (!r.data) return waitScreen('ሬስቶራንቱ ታግዷል');
+  rest = r.data;
+  admin = (await db.rpc('is_app_admin')).data === true;
   tab = TABS.find(t => t[2].includes(me.role))[0];
   await load(); draw();
   if (started) return;
@@ -168,7 +172,9 @@ async function refresh() {
       if (!m || blocked(m)) { cart = {}; return waitScreen(m ? blocked(m) : 'ከሬስቶራንቱ ተወግደሃል'); }
       if (m.role !== me.role) return location.reload();
     }
-    await load(); if (!['order','menu'].includes(tab)) draw();
+    const shop = await db.from('restaurants').select('id').eq('id', me.restaurant_id);
+    if (shop.data && !shop.data.length) return waitScreen('ሬስቶራንቱ ታግዷል');
+    await load(); if (!['order','menu','admin'].includes(tab)) draw();
   }
   finally { busy = false; }
 }
@@ -189,10 +195,11 @@ const empty = '<div class="card muted">ምንም የለም</div>';
 
 function draw() {
   const tabs = TABS.filter(t => t[2].includes(me.role));
+  if (admin) tabs.push(['admin','አስተዳዳሪ']);
   app.innerHTML = `<header><b>${esc(rest.name)}</b><button class="btn light" onclick="logout()">ውጣ</button></header>
     <nav>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="go('${t[0]}')">${t[1]}</button>`).join('')}</nav>
     <main id="view"></main>`;
-  ({order: orderView, list: listView, kitchen: kitchenView, cash: cashView, menu: menuView, report: reportView, staff: staffView})[tab]();
+  ({order: orderView, list: listView, kitchen: kitchenView, cash: cashView, menu: menuView, report: reportView, staff: staffView, admin: adminView})[tab]();
 }
 function go(t) { tab = t; draw(); }
 
@@ -341,6 +348,31 @@ async function staffRemove(id) {
   const {error} = await db.from('restaurant_members').delete().eq('id', id);
   if (error) toast('አልተቻለም፦ ' + error.message);
   await load(); draw();
+}
+
+async function adminView() {
+  const {data, error} = await db.rpc('admin_list');
+  if (error) return toast('አልተቻለም፦ ' + error.message);
+  if (tab !== 'admin') return;
+  shops = data;
+  el('view').innerHTML = `<form class="card" id="shop"><b>አዲስ ሬስቶራንት (ጠቅላላ ${shops.length})</b>
+      <input id="sn" placeholder="የሬስቶራንት ስም" required><button class="btn full">መዝግብ</button></form>` +
+    shops.map(r => `<div class="card"><div class="row"><b>${esc(r.name)}</b><span>${r.active ? 'ንቁ' : 'ታግዷል'}</span></div>
+      <div class="muted">ባለቤት፦ ${esc(r.owner_name || 'ገና አልገባም')} · ሰራተኞች ${r.staff} · የዛሬ ኦርደር ${r.orders_today}</div>
+      ${r.owner_code ? `<div>የባለቤት መጋበዣ ኮድ፦ <b>${esc(r.owner_code)}</b></div>` : ''}
+      ${r.id === me.restaurant_id ? '' : act(r.active ? 'አግድ' : 'መልስ', `shopActive('${r.id}',${!r.active})`, r.active ? 'red' : 'light')}</div>`).join('');
+  el('shop').onsubmit = async e => {
+    e.preventDefault();
+    const {error} = await db.rpc('admin_add_restaurant', {p_name: el('sn').value});
+    if (error) return toast('አልተቻለም፦ ' + error.message);
+    adminView();
+  };
+}
+async function shopActive(rid, on) {
+  if (!confirm(on ? 'ይመለስ?' : 'ይታገድ?')) return;
+  const {error} = await db.rpc('admin_set_active', {rid, p_active: on});
+  if (error) toast('አልተቻለም፦ ' + error.message);
+  adminView();
 }
 
 async function logout() { await db.auth.signOut(); location.reload(); }
