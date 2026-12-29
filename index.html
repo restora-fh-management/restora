@@ -29,7 +29,7 @@ const app = document.getElementById('app');
 if (!window.supabase) app.innerHTML = '<main>ኢንተርኔትህን አረጋግጠህ ገጹን አድስ።</main>';
 const db = window.supabase.createClient('https://twjrtdblqxwyuwuazvnn.supabase.co', 'sb_publishable__ZotsKfrVDZk3AB_COTtGQ_V2NG_7co');
 
-let me, rest, tab, menu = [], orders = [], items = [], paid = new Set(), cart = {};
+let staff = [], me, rest, tab, menu = [], orders = [], items = [], paid = new Set(), cart = {};
 let readySeen = null, busy = false, started = false;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -42,7 +42,8 @@ const TABS = [
   ['kitchen','ኩሽና',['kitchen','manager','owner']],
   ['cash','ካሸር',['cashier','manager','owner']],
   ['menu','ሜኑ',['manager','owner']],
-  ['report','ሪፖርት',['manager','owner']]
+  ['report','ሪፖርት',['manager','owner']],
+  ['staff','ሰራተኞች',['manager','owner']]
 ];
 const uuid = () => 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => (Math.random()*16|0).toString(16));
 
@@ -55,25 +56,64 @@ function loginScreen(note = '') {
   app.innerHTML = `<main><div class="card" style="margin-top:40px">
     <h2>RESTORA FH</h2>
     <form id="login">
-      <input id="email" type="email" placeholder="ኢሜይል" required>
+      <input id="email" placeholder="ስልክ ቁጥር ወይም ኢሜይል" required>
       <input id="pass" type="password" placeholder="ፓስወርድ" required>
       <button class="btn full">ግባ</button>
+      <button type="button" id="reg" class="btn light full">አዲስ ሰራተኛ፦ ተመዝገብ</button>
     </form><p class="muted">${esc(note)}</p></div></main>`;
   el('login').onsubmit = async e => {
     e.preventDefault();
-    const {error} = await db.auth.signInWithPassword({email: el('email').value.trim(), password: el('pass').value});
-    if (error) return toast('አልገባም፦ ኢሜይል ወይም ፓስወርድ ተሳስቷል ወይም ኢንተርኔት የለም');
+    const {error} = await db.auth.signInWithPassword({email: loginName(el('email').value), password: el('pass').value});
+    if (error) return toast('አልገባም፦ ስልክ/ኢሜይል ወይም ፓስወርድ ተሳስቷል ወይም ኢንተርኔት የለም');
+    start();
+  };
+  el('reg').onclick = async () => {
+    const who = el('email').value, password = el('pass').value;
+    if (!who.includes('@') && who.replace(/\D/g, '').length < 9) return toast('ስልክ ቁጥርህን ጻፍ');
+    if (password.length < 8) return toast('ፓስወርድ ቢያንስ 8 ፊደል/ቁጥር ይሁን');
+    const {data, error} = await db.auth.signUp({email: loginName(who), password});
+    if (error) return toast('አልተመዘገብክም፦ ' + error.message);
+    if (!data.session) return toast('በ Supabase «Confirm email» መጥፋት አለበት');
     start();
   };
 }
+const loginName = v => v.includes('@') ? v.trim() : v.replace(/\D/g, '') + '@staff.restora-fh.com';
+
+function joinScreen(user) {
+  app.innerHTML = `<main><form class="card" id="join" style="margin-top:30px">
+    <h3>ወደ ሬስቶራንት ተቀላቀል</h3>
+    <input id="jn" placeholder="ሙሉ ስም" required>
+    <input id="jp" inputmode="tel" placeholder="ስልክ ቁጥር" value="${esc(user.email.endsWith('@staff.restora-fh.com') ? user.email.split('@')[0] : '')}" required>
+    <select id="jr"><option value="waiter">ዌይተር</option><option value="kitchen">ኩሽና</option><option value="cashier">ካሸር</option><option value="manager">ማናጀር</option></select>
+    <input id="jc" placeholder="የሬስቶራንት ኮድ" required>
+    <button class="btn full">ጥያቄ ላክ</button>
+    <button type="button" class="btn light full" onclick="logout()">ውጣ</button></form></main>`;
+  el('join').onsubmit = async e => {
+    e.preventDefault();
+    const {error} = await db.rpc('request_join', {code: el('jc').value, p_name: el('jn').value, p_phone: el('jp').value, p_role: el('jr').value});
+    if (error) return toast('አልተላከም፦ ' + error.message);
+    start();
+  };
+}
+function waitScreen(text) {
+  me = null;
+  app.innerHTML = `<main><div class="card" style="margin-top:40px"><h3>${text}</h3>
+    <button class="btn full" onclick="start()">እንደገና አረጋግጥ</button>
+    <button class="btn light full" onclick="logout()">ውጣ</button></div></main>`;
+}
+const isBoss = m => ['owner','manager'].includes(m.role);
+const blocked = m => m.status === 'pending' ? 'ማናጀሩ እስኪፈቅድ ጠብቅ' :
+  m.status !== 'active' ? 'አካውንትህ ታግዷል' :
+  !m.on_duty && !isBoss(m) ? 'ተረኛ አይደለህም' : '';
 
 async function start() {
   const {data: {session}} = await db.auth.getSession();
   if (!session) return loginScreen();
   const {data, error} = await db.from('restaurant_members').select('*')
-    .eq('user_id', session.user.id).eq('status', 'active').limit(1);
+    .eq('user_id', session.user.id).limit(1);
   if (error) return loginScreen('ስህተት፦ ' + error.message);
-  if (!data.length) { await db.auth.signOut(); return loginScreen('ይህ አካውንት ገና አልተፈቀደም'); }
+  if (!data.length) return joinScreen(session.user);
+  if (blocked(data[0])) return waitScreen(blocked(data[0]));
   me = data[0];
   const r = await db.from('restaurants').select('*').eq('id', me.restaurant_id).single();
   rest = r.data || {name: ''};
@@ -93,6 +133,10 @@ async function load() {
   ]);
   if (m.error || o.error) return toast('መረጃ ማምጣት አልተቻለም');
   menu = m.data; orders = o.data;
+  if (isBoss(me)) {
+    const s = await db.from('restaurant_members').select('*').eq('restaurant_id', rid).order('full_name');
+    staff = s.data || [];
+  }
   const ids = orders.map(x => x.id);
   if (ids.length) {
     const [i, p] = await Promise.all([
@@ -117,7 +161,15 @@ function notifyReady() {
 async function refresh() {
   if (!me || busy) return;
   busy = true;
-  try { await load(); if (!['order','menu'].includes(tab)) draw(); }
+  try {
+    const mine = await db.from('restaurant_members').select('*').eq('user_id', me.user_id).limit(1);
+    if (mine.data) {
+      const m = mine.data[0];
+      if (!m || blocked(m)) { cart = {}; return waitScreen(m ? blocked(m) : 'ከሬስቶራንቱ ተወግደሃል'); }
+      if (m.role !== me.role) return location.reload();
+    }
+    await load(); if (!['order','menu'].includes(tab)) draw();
+  }
   finally { busy = false; }
 }
 
@@ -140,7 +192,7 @@ function draw() {
   app.innerHTML = `<header><b>${esc(rest.name)}</b><button class="btn light" onclick="logout()">ውጣ</button></header>
     <nav>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="go('${t[0]}')">${t[1]}</button>`).join('')}</nav>
     <main id="view"></main>`;
-  ({order: orderView, list: listView, kitchen: kitchenView, cash: cashView, menu: menuView, report: reportView})[tab]();
+  ({order: orderView, list: listView, kitchen: kitchenView, cash: cashView, menu: menuView, report: reportView, staff: staffView})[tab]();
 }
 function go(t) { tab = t; draw(); }
 
@@ -262,6 +314,33 @@ function reportView() {
     ['ለማዘጋጀት በአማካይ', avg('ready_at')], ['ለማድረስ በአማካይ', avg('served_at')]]
     .map(([k, v]) => `<div class="card row"><span>${k}</span><b>${v}</b></div>`).join('') +
     `<div class="card"><b>በብዛት የታዘዙ</b>${top.map(([n, q]) => `<div class="row"><span>${esc(n)}</span><b>${q}</b></div>`).join('') || '<div class="muted">ገና የለም</div>'}</div>`;
+}
+
+function staffView() {
+  const ROLE = {owner:'ባለቤት', manager:'ማናጀር', waiter:'ዌይተር', kitchen:'ኩሽና', cashier:'ካሸር'};
+  const list = staff.filter(s => s.user_id !== me.user_id && s.role !== 'owner' && (me.role === 'owner' || s.role !== 'manager'))
+    .sort((a, b) => (b.status === 'pending') - (a.status === 'pending'));
+  el('view').innerHTML = `<div class="card">የሬስቶራንት ኮድ፦ <b>${esc(rest.join_code)}</b></div>` + (list.map(s => {
+    const set = change => `staffSet('${s.id}',${change})`;
+    const b = s.status === 'pending'
+      ? act('ፍቀድ', set("{status:'active',on_duty:true}")) + act('ከልክል', `staffRemove('${s.id}')`, 'red')
+      : s.status === 'active'
+        ? act(s.on_duty ? 'ከስራ አውጣ' : 'ወደ ስራ አስገባ', set(`{on_duty:${!s.on_duty}}`), s.on_duty ? 'red' : '') +
+          act('አግድ', set("{status:'inactive',on_duty:false}"), 'light')
+        : act('መልስ', set("{status:'active'}"), 'light');
+    return `<div class="card"><div class="row"><b>${esc(s.full_name)}</b><span>${ROLE[s.role]}</span></div>
+      <div class="muted">${esc(s.phone)} · ${s.status === 'pending' ? 'ፈቃድ እየጠበቀ' : s.status !== 'active' ? 'ታግዷል' : s.on_duty ? 'ተረኛ' : 'ተረኛ አይደለም'}</div>${b}</div>`;
+  }).join('') || empty);
+}
+async function staffSet(id, change) {
+  const {error} = await db.from('restaurant_members').update(change).eq('id', id);
+  if (error) toast('አልተቻለም፦ ' + error.message);
+  await load(); draw();
+}
+async function staffRemove(id) {
+  const {error} = await db.from('restaurant_members').delete().eq('id', id);
+  if (error) toast('አልተቻለም፦ ' + error.message);
+  await load(); draw();
 }
 
 async function logout() { await db.auth.signOut(); location.reload(); }
