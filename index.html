@@ -36,6 +36,8 @@ aside button span{display:block;font-size:21px}aside button.on{background:#27453
 .tbl{overflow-x:auto;padding:0}table{width:100%;min-width:540px;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:10px;border-bottom:1px solid #eef1ee}th{font-size:11px;color:#6d7a71}
 .pill{background:#e8f4ed;color:#176b45;border:0;border-radius:20px;padding:4px 9px;font-size:12px}.pill.off{background:#fdecec;color:#a52a2a}
 td .btn{padding:7px 9px;font-size:13px;margin-right:4px}
+.badge{background:#d33;color:#fff;border-radius:10px;padding:0 6px;font-size:11px;font-weight:700}.badge:empty{display:none}.unread{border-left:5px solid #d33}
+#msg{cursor:pointer}
 </style>
 </head>
 <body>
@@ -167,9 +169,12 @@ async function start() {
   rest = r.data;
   admin = (await db.rpc('is_app_admin')).data === true;
   tab = TABS.find(t => t[2].includes(me.role))[0];
-  await load(); draw();
+  await load(); draw(); await loadNotes();
   if (started) return;
   started = true;
+  db.channel('notes').on('postgres_changes', {event: 'INSERT', schema: 'public', table: 'notifications', filter: 'user_id=eq.' + me.user_id}, () => setTimeout(loadNotes, 300)).subscribe();
+  window.addEventListener('online', refresh);
+  document.addEventListener('visibilitychange', () => document.hidden || refresh());
   db.channel('orders').on('postgres_changes', {event: '*', schema: 'public', table: 'orders'}, refresh).subscribe();
   setInterval(refresh, 10000);
 }
@@ -194,17 +199,70 @@ async function load() {
     ]);
     items = i.data || []; paid = new Set((p.data || []).map(x => x.order_id));
   }
-  notifyReady();
 }
 
-function notifyReady() {
-  const mine = orders.filter(o => o.status === 'ready' && o.waiter_user_id === me.user_id);
-  const fresh = readySeen ? mine.filter(o => !readySeen.has(o.id)) : [];
-  readySeen = new Set(mine.map(o => o.id));
-  if (fresh.length) {
-    toast('🔔 ተዘጋጅቷል፦ ' + fresh.map(place).join('፣ '));
-    navigator.vibrate?.([300, 150, 300]);
-  }
+let notes = [], seen = null, audio;
+const pref = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+// እያንዳንዱ ዓይነት የራሱ ድምፅ
+const TONES = {kitchen:[880,880,880], drink:[1200,1500], dessert:[660,880,1100], ready:[990,1320], pay:[520,780], problem:[300,220,300], cancel:[400,300], staff:[700,700], notice:[600,900]};
+document.addEventListener('pointerdown', () => {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  navigator.wakeLock?.request('screen').catch(() => {});
+});
+function beep(kind) {
+  if (pref('sound', '1') !== '1' || !audio) return;
+  const vol = Number(pref('volume', '0.7'));
+  (TONES[kind] || TONES.notice).forEach((f, k) => {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + k * 0.22;
+    o.frequency.value = f; g.gain.value = vol; o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + 0.17);
+  });
+}
+async function loadNotes() {
+  const {data, error} = await db.from('notifications').select('*').eq('user_id', me.user_id).order('created_at', {ascending: false}).limit(100);
+  if (error) return;
+  notes = data;
+  const fresh = notes.filter(n => !n.read_at && !seen?.has(n.id));
+  seen = new Set([...(seen || []), ...notes.map(n => n.id)]);
+  updateBell();
+  if (tab === 'notes' && el('list')) noteList();
+  if (!fresh.length) return;
+  const n = fresh[0];
+  toast(`🔔 ${n.title}፦ ${n.body}${fresh.length > 1 ? ` (+${fresh.length - 1})` : ''}`);
+  beep(n.kind);
+  navigator.vibrate?.([300, 150, 300]);
+  if (window.Notification?.permission === 'granted')
+    navigator.serviceWorker?.ready.then(w => w.showNotification(n.title, {body: n.body, icon: 'icon-192.png', tag: n.id}));
+}
+function updateBell() {
+  const c = notes.filter(n => !n.read_at).length;
+  document.querySelectorAll('.badge').forEach(b => b.textContent = c || '');
+}
+function notesView() {
+  el('view').innerHTML = `<div class="card">
+      <label class="row">ድምፅ <input type="checkbox" style="width:24px;height:24px" ${pref('sound', '1') === '1' ? 'checked' : ''} onchange="setPref('sound', this.checked ? '1' : '0')"></label>
+      <span class="muted">የድምፅ መጠን</span><input type="range" min="0.1" max="1" step="0.1" value="${pref('volume', '0.7')}" onchange="setPref('volume', this.value); beep('notice')">
+      ${window.Notification && Notification.permission === 'default' ? act('የስልክ ማሳወቂያ ፍቀድ', 'Notification.requestPermission().then(draw)', 'light') : ''}</div>
+    ${isBoss(me) ? `<div class="card"><b>መመሪያ ላክ</b><select id="to"><option value="all">ለሁሉም</option><option value="waiter">አስተናጋጅ</option><option value="kitchen">ኩሽና</option><option value="drink">መጠጥ ክፍል</option><option value="dessert">ጣፋጭ ክፍል</option><option value="cashier">ካሸር</option></select>
+      <input id="note" placeholder="መልዕክት">${act('ላክ', 'sendNotice()')}</div>` : ''}
+    ${act('ሁሉንም እንደተነበበ ምልክት አድርግ', 'markRead()', 'light')}<div id="list" style="margin-top:10px"></div>`;
+  noteList();
+}
+function noteList() {
+  el('list').innerHTML = notes.map(n => `<div class="card ${n.read_at ? '' : 'unread'}"><div class="row"><b>${esc(n.title)}</b><span class="muted">${n.read_at ? 'የተነበበ' : 'ያልተነበበ'}</span></div>
+    <div>${esc(n.body)}</div><div class="muted">${esc(n.sender)} · ${new Date(n.created_at).toLocaleString()}</div>
+    ${n.read_at ? '' : act('አይቻለሁ ✓', `markRead('${n.id}')`, 'light')}</div>`).join('') || empty;
+}
+async function markRead(id) {
+  const {error} = await db.rpc('mark_read', id ? {p_id: id} : {});
+  if (error) return toast('አልተቻለም');
+  await loadNotes();
+}
+async function sendNotice() {
+  const {error} = await db.rpc('send_notice', {rid: me.restaurant_id, p_role: el('to').value, p_text: el('note').value});
+  if (error) return toast('አልተላከም፦ ' + error.message);
+  el('note').value = ''; toast('ተልኳል ✅');
 }
 
 async function refresh() {
@@ -219,7 +277,7 @@ async function refresh() {
     }
     const shop = await db.from('restaurants').select('id').eq('id', me.restaurant_id);
     if (shop.data && !shop.data.length) return waitScreen('ሬስቶራንቱ ታግዷል');
-    await load(); if (!['order','menu','admin','report','staff'].includes(tab)) draw();
+    await load(); if (!['order','menu','admin','report','staff','notes'].includes(tab)) draw(); await loadNotes();
   }
   finally { busy = false; }
 }
@@ -240,17 +298,19 @@ const empty = '<div class="card muted">ምንም የለም</div>';
 
 function draw() {
   const tabs = TABS.filter(t => t[2].includes(me.role) && !(t[0] === 'report' && me.role === 'cashier' && !me.can_report));
+  tabs.push(['notes','ማሳወቂያ']);
   if (admin) tabs.push(['admin','አስተዳዳሪ']);
   const y = document.querySelector('aside')?.scrollTop || 0;
   const old = tab === 'home' ? el('dash')?.innerHTML : '';
-  app.innerHTML = `<aside><div class="logo">R</div>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="go('${t[0]}')"><span>${ICON[t[0]] || '•'}</span>${t[1]}</button>`).join('')}</aside>
-    <div class="page"><header><div><b>${(tabs.find(t => t[0] === tab) || [])[1] || ''}</b><div class="muted">${esc(rest.name)}</div></div><button class="btn light" onclick="logout()">ውጣ</button></header>
+  app.innerHTML = `<aside><div class="logo">R</div>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="go('${t[0]}')"><span>${ICON[t[0]] || '•'}</span>${t[1]}${t[0] === 'notes' ? ' <i class="badge"></i>' : ''}</button>`).join('')}</aside>
+    <div class="page"><header><div><b>${(tabs.find(t => t[0] === tab) || [])[1] || ''}</b><div class="muted">${esc(rest.name)}</div></div><div><button class="btn light" onclick="go('notes')">🔔 <i class="badge"></i></button> <button class="btn light" onclick="logout()">ውጣ</button></div></header>
     <main id="view"></main></div>`;
   document.querySelector('aside').scrollTop = y;
+  updateBell();
   if (old) el('view').innerHTML = `<div id="dash">${old}</div>`;
-  ({home: homeView, order: orderView, list: listView, kitchen: kitchenView, cash: cashView, menu: menuView, report: reportView, drink: () => stationView('drink'), dessert: () => stationView('dessert'), staff: staffView, admin: adminView})[tab]();
+  ({home: homeView, order: orderView, list: listView, kitchen: kitchenView, cash: cashView, menu: menuView, report: reportView, drink: () => stationView('drink'), dessert: () => stationView('dessert'), staff: staffView, admin: adminView, notes: notesView})[tab]();
 }
-const ICON = {home:'▦', order:'➕', list:'☷', kitchen:'🍳', drink:'🥤', dessert:'🍰', cash:'💵', menu:'▤', report:'📊', staff:'👥', admin:'⚙'};
+const ICON = {home:'▦', order:'➕', list:'☷', kitchen:'🍳', drink:'🥤', dessert:'🍰', cash:'💵', menu:'▤', report:'📊', staff:'👥', admin:'⚙', notes:'🔔'};
 async function homeView() {
   const today = iso(new Date());
   const from = new Date(today + 'T00:00:00Z'); from.setUTCDate(from.getUTCDate() - 6);
