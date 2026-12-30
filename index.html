@@ -36,7 +36,7 @@ aside button span{display:block;font-size:21px}aside button.on{background:#27453
 .tbl{overflow-x:auto;padding:0}table{width:100%;min-width:540px;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:10px;border-bottom:1px solid #eef1ee}th{font-size:11px;color:#6d7a71}
 .pill{background:#e8f4ed;color:#176b45;border:0;border-radius:20px;padding:4px 9px;font-size:12px}.pill.off{background:#fdecec;color:#a52a2a}
 td .btn{padding:7px 9px;font-size:13px;margin-right:4px}
-.badge{background:#d33;color:#fff;border-radius:10px;padding:0 6px;font-size:11px;font-weight:700}.badge:empty{display:none}.unread{border-left:5px solid #d33}
+.badge{background:#d33;color:#fff;border-radius:10px;padding:0 6px;font-size:11px;font-weight:700}.badge:empty{display:none}.count{display:inline-block;background:#d33;color:#fff;border-radius:10px;padding:0 7px;margin-left:3px;font-style:normal;font-size:12px;font-weight:700}.count:empty{display:none}.unread{border-left:5px solid #d33}
 #msg{cursor:pointer}
 </style>
 </head>
@@ -194,6 +194,15 @@ async function load() {
     db.from('payments').select('order_id').eq('status', 'paid').in('order_id', ids)
   ]) : [{data: []}, {data: []}];
   orders = o.data; items = i.data || []; paid = new Set((p.data || []).map(x => x.order_id));
+  stationCounts();
+}
+// ገና ያልተዘጋጁ ኦርደሮች ብዛት በየክፍሉ
+function stationCounts() {
+  const open = new Set(orders.filter(o => ['pending','preparing'].includes(o.status)).map(o => o.id));
+  document.querySelectorAll('.count').forEach(b => {
+    const n = new Set(items.filter(i => open.has(i.order_id) && i.station === b.dataset.st && i.status !== 'ready').map(i => i.order_id)).size;
+    b.textContent = n || '';
+  });
 }
 
 let notes = [], seen = null, audio, noteError = '';
@@ -309,11 +318,11 @@ function draw() {
   if (admin) tabs.push(['admin','አስተዳዳሪ']);
   const y = document.querySelector('aside')?.scrollTop || 0;
   const old = tab === 'home' ? el('dash')?.innerHTML : '';
-  app.innerHTML = `<aside><div class="logo">R</div>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="go('${t[0]}')"><span>${ICON[t[0]] || '•'}</span>${t[1]}${t[0] === 'notes' ? ' <i class="badge"></i>' : ''}</button>`).join('')}</aside>
+  app.innerHTML = `<aside><div class="logo">R</div>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="go('${t[0]}')"><span>${ICON[t[0]] || '•'}</span>${t[1]}${t[0] === 'notes' ? ' <i class="badge"></i>' : ''}${['kitchen','drink','dessert'].includes(t[0]) ? ` <i class="count" data-st="${t[0]}"></i>` : ''}</button>`).join('')}</aside>
     <div class="page"><header><div><b>${(tabs.find(t => t[0] === tab) || [])[1] || ''}</b><div class="muted">${esc(rest.name)}</div></div><button class="btn light" onclick="logout()">ውጣ</button></header>
     <main id="view"></main></div>`;
   document.querySelector('aside').scrollTop = y;
-  updateBell();
+  updateBell(); stationCounts();
   if (old) el('view').innerHTML = `<div id="dash">${old}</div>`;
   ({home: homeView, order: orderView, list: listView, kitchen: kitchenView, cash: cashView, menu: menuView, report: reportView, drink: () => stationView('drink'), dessert: () => stationView('dessert'), staff: staffView, admin: adminView, notes: notesView})[tab]();
 }
