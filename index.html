@@ -170,7 +170,7 @@ async function start() {
 async function load() {
   const rid = me.restaurant_id;
   const [m, o] = await Promise.all([
-    db.from('menu_items').select('*').eq('restaurant_id', rid).order('name'),
+    db.from('menu_items').select('*').eq('restaurant_id', rid).eq('deleted', false).order('name'),
     db.from('orders').select('*').eq('restaurant_id', rid).order('created_at', {ascending: false}).limit(200)
   ]);
   if (m.error || o.error) return toast('መረጃ ማምጣት አልተቻለም');
@@ -359,7 +359,7 @@ function menuView() {
       <div class="muted">${m.available ? 'ይሸጣል' : 'ተደብቋል'}${m.stock_qty == null ? '' : ' · የቀረ ' + m.stock_qty}</div>
       <select onchange="update('${m.id}',{station:this.value})">${stationOptions(m.station)}</select>
       <div class="row"><button class="btn light full" onclick="stock('${m.id}')">ብዛት ቀይር</button>
-      <button class="btn light full" onclick="update('${m.id}',{available:${!m.available}})">${m.available ? 'ደብቅ' : 'አሳይ'}</button></div></div>`).join('')}`;
+      <button class="btn light full" onclick="update('${m.id}',{available:${!m.available}})">${m.available ? 'ደብቅ' : 'አሳይ'}</button></div>${act('ሰርዝ', `removeItem('${m.id}')`, 'red')}</div>`).join('')}`;
   el('new').onsubmit = async e => {
     e.preventDefault();
     const s = el('s').value;
@@ -369,6 +369,12 @@ function menuView() {
     if (error) return toast('አልተጨመረም፦ ' + error.message);
     await load(); draw(); toast('ተጨምሯል ✅');
   };
+}
+async function removeItem(id) {
+  const m = menu.find(x => x.id === id);
+  if (!confirm(`«${m.name}» ይሰረዝ?`)) return;
+  delete cart[id];
+  await update(id, {deleted: true, available: false});
 }
 async function update(id, change) {
   const {error} = await db.from('menu_items').update(change).eq('id', id);
@@ -499,7 +505,7 @@ async function adminView() {
     shops.map(r => `<div class="card"><div class="row"><b>${esc(r.name)}</b><span>${r.active ? 'ንቁ' : 'ታግዷል'}</span></div>
       <div class="muted">ባለቤት፦ ${esc(r.owner_name || 'ገና አልገባም')} · ሰራተኞች ${r.staff} · የዛሬ ኦርደር ${r.orders_today}</div>
       ${r.owner_code ? `<div>የባለቤት መጋበዣ ኮድ፦ <b>${esc(r.owner_code)}</b></div>` : ''}
-      ${r.id === me.restaurant_id ? '' : act(r.active ? 'አግድ' : 'መልስ', `shopActive('${r.id}',${!r.active})`, r.active ? 'red' : 'light')}</div>`).join('');
+      ${r.id === me.restaurant_id ? '' : act(r.active ? 'አግድ' : 'መልስ', `shopActive('${r.id}',${!r.active})`, r.active ? 'red' : 'light') + act('ሰርዝ', `removeShop('${r.id}')`, 'red')}</div>`).join('');
   el('shop').onsubmit = async e => {
     e.preventDefault();
     const {error} = await db.rpc('admin_add_restaurant', {p_name: el('sn').value});
@@ -510,6 +516,14 @@ async function adminView() {
 async function shopActive(rid, on) {
   if (!confirm(on ? 'ይመለስ?' : 'ይታገድ?')) return;
   const {error} = await db.rpc('admin_set_active', {rid, p_active: on});
+  if (error) toast('አልተቻለም፦ ' + error.message);
+  adminView();
+}
+
+async function removeShop(rid) {
+  const shop = shops.find(x => x.id === rid);
+  if (!confirm(`«${shop.name}» ይሰረዝ? ሰራተኞቹ ከእንግዲህ መጠቀም አይችሉም።`)) return;
+  const {error} = await db.rpc('admin_delete_restaurant', {rid});
   if (error) toast('አልተቻለም፦ ' + error.message);
   adminView();
 }
