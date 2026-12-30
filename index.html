@@ -44,7 +44,6 @@ td .btn{padding:7px 9px;font-size:13px;margin-right:4px}
 <div id="app"><main>በመጫን ላይ…</main></div>
 <div id="msg"></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script>
 const app = document.getElementById('app');
 if (!window.supabase) app.innerHTML = '<main>ኢንተርኔትህን አረጋግጠህ ገጹን አድስ።</main>';
@@ -169,39 +168,35 @@ async function start() {
   rest = r.data;
   admin = (await db.rpc('is_app_admin')).data === true;
   tab = TABS.find(t => t[2].includes(me.role))[0];
-  await load(); draw(); await loadNotes();
+  await load(); draw(); loadNotes();
   if (started) return;
   started = true;
   db.channel('notes').on('postgres_changes', {event: 'INSERT', schema: 'public', table: 'notifications', filter: 'user_id=eq.' + me.user_id}, () => setTimeout(loadNotes, 300)).subscribe();
   window.addEventListener('online', refresh);
   document.addEventListener('visibilitychange', () => document.hidden || refresh());
-  db.channel('orders').on('postgres_changes', {event: '*', schema: 'public', table: 'orders'}, refresh).subscribe();
-  setInterval(refresh, 10000);
+  db.channel('orders').on('postgres_changes', {event: '*', schema: 'public', table: 'orders'}, soon).subscribe();
+  setInterval(refresh, 15000);
 }
 
 async function load() {
   const rid = me.restaurant_id;
-  const [m, o] = await Promise.all([
+  const [m, o, st] = await Promise.all([
     db.from('menu_items').select('*').eq('restaurant_id', rid).eq('deleted', false).order('name'),
-    db.from('orders').select('*').eq('restaurant_id', rid).order('created_at', {ascending: false}).limit(200)
+    db.from('orders').select('*').eq('restaurant_id', rid).order('created_at', {ascending: false}).limit(100),
+    isBoss(me) ? db.from('restaurant_members').select('*').eq('restaurant_id', rid).order('full_name') : null
   ]);
   if (m.error || o.error) return toast('መረጃ ማምጣት አልተቻለም');
-  menu = m.data; orders = o.data;
-  if (isBoss(me)) {
-    const s = await db.from('restaurant_members').select('*').eq('restaurant_id', rid).order('full_name');
-    staff = s.data || [];
-  }
-  const ids = orders.map(x => x.id);
-  if (ids.length) {
-    const [i, p] = await Promise.all([
-      db.from('order_items').select('*').in('order_id', ids),
-      db.from('payments').select('order_id').eq('status', 'paid').in('order_id', ids)
-    ]);
-    items = i.data || []; paid = new Set((p.data || []).map(x => x.order_id));
-  }
+  menu = m.data;
+  if (st) staff = st.data || [];
+  const ids = o.data.map(x => x.id);
+  const [i, p] = ids.length ? await Promise.all([
+    db.from('order_items').select('*').in('order_id', ids),
+    db.from('payments').select('order_id').eq('status', 'paid').in('order_id', ids)
+  ]) : [{data: []}, {data: []}];
+  orders = o.data; items = i.data || []; paid = new Set((p.data || []).map(x => x.order_id));
 }
 
-let notes = [], seen = null, audio;
+let notes = [], seen = null, audio, noteError = '';
 const pref = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 // እያንዳንዱ ዓይነት የራሱ ድምፅ
@@ -221,7 +216,8 @@ function beep(kind) {
 }
 async function loadNotes() {
   const {data, error} = await db.from('notifications').select('*').eq('user_id', me.user_id).order('created_at', {ascending: false}).limit(100);
-  if (error) return;
+  noteError = error ? error.message : '';
+  if (error) { if (tab === 'notes' && el('list')) noteList(); return; }
   notes = data;
   const fresh = notes.filter(n => !n.read_at && !seen?.has(n.id));
   seen = new Set([...(seen || []), ...notes.map(n => n.id)]);
@@ -243,6 +239,7 @@ function notesView() {
   el('view').innerHTML = `<div class="card">
       <label class="row">ድምፅ <input type="checkbox" style="width:24px;height:24px" ${pref('sound', '1') === '1' ? 'checked' : ''} onchange="setPref('sound', this.checked ? '1' : '0')"></label>
       <span class="muted">የድምፅ መጠን</span><input type="range" min="0.1" max="1" step="0.1" value="${pref('volume', '0.7')}" onchange="setPref('volume', this.value); beep('notice')">
+      ${act('ድምፅ ሞክር', "beep('kitchen'); navigator.vibrate?.(300)", 'light')}
       ${window.Notification && Notification.permission === 'default' ? act('የስልክ ማሳወቂያ ፍቀድ', 'Notification.requestPermission().then(draw)', 'light') : ''}</div>
     ${isBoss(me) ? `<div class="card"><b>መመሪያ ላክ</b><select id="to"><option value="all">ለሁሉም</option><option value="waiter">አስተናጋጅ</option><option value="kitchen">ኩሽና</option><option value="drink">መጠጥ ክፍል</option><option value="dessert">ጣፋጭ ክፍል</option><option value="cashier">ካሸር</option></select>
       <input id="note" placeholder="መልዕክት">${act('ላክ', 'sendNotice()')}</div>` : ''}
@@ -250,7 +247,7 @@ function notesView() {
   noteList();
 }
 function noteList() {
-  el('list').innerHTML = notes.map(n => `<div class="card ${n.read_at ? '' : 'unread'}"><div class="row"><b>${esc(n.title)}</b><span class="muted">${n.read_at ? 'የተነበበ' : 'ያልተነበበ'}</span></div>
+  el('list').innerHTML = noteError ? `<div class="card late">ማሳወቂያ ማምጣት አልተቻለም፦ ${esc(noteError)}</div>` : notes.map(n => `<div class="card ${n.read_at ? '' : 'unread'}"><div class="row"><b>${esc(n.title)}</b><span class="muted">${n.read_at ? 'የተነበበ' : 'ያልተነበበ'}</span></div>
     <div>${esc(n.body)}</div><div class="muted">${esc(n.sender)} · ${new Date(n.created_at).toLocaleString()}</div>
     ${n.read_at ? '' : act('አይቻለሁ ✓', `markRead('${n.id}')`, 'light')}</div>`).join('') || empty;
 }
@@ -265,21 +262,31 @@ async function sendNotice() {
   el('note').value = ''; toast('ተልኳል ✅');
 }
 
+let again = false, lastSig = '', lastDraw = 0, timer;
+const soon = () => { clearTimeout(timer); timer = setTimeout(refresh, 300); };
 async function refresh() {
-  if (!me || busy) return;
+  if (!me) return;
+  if (document.hidden) return loadNotes();
+  if (busy) { again = true; return; }
   busy = true;
   try {
-    const mine = await db.from('restaurant_members').select('*').eq('user_id', me.user_id).limit(1);
+    loadNotes();
+    const [mine, shop] = await Promise.all([
+      db.from('restaurant_members').select('*').eq('user_id', me.user_id).limit(1),
+      db.from('restaurants').select('id').eq('id', me.restaurant_id), load()]);
     if (mine.data) {
       const m = mine.data[0];
       if (!m || blocked(m)) { cart = {}; return waitScreen(m ? blocked(m) : 'ከሬስቶራንቱ ተወግደሃል'); }
       if (m.role !== me.role || m.can_report !== me.can_report) return location.reload();
     }
-    const shop = await db.from('restaurants').select('id').eq('id', me.restaurant_id);
     if (shop.data && !shop.data.length) return waitScreen('ሬስቶራንቱ ታግዷል');
-    await load(); if (!['order','menu','admin','report','staff','notes'].includes(tab)) draw(); await loadNotes();
+    // የተለወጠ ነገር ካለ ብቻ (ወይም በየደቂቃው) ገጹን እንደገና ሳል
+    const sig = JSON.stringify([orders, items, [...paid]]);
+    if ((sig !== lastSig || Date.now() - lastDraw > 60000) && !['order','menu','admin','report','staff','notes'].includes(tab)) {
+      lastSig = sig; lastDraw = Date.now(); draw();
+    }
   }
-  finally { busy = false; }
+  finally { busy = false; if (again) { again = false; soon(); } }
 }
 
 const place = o => o.order_type === 'dine_in' ? 'ጠረጴዛ ' + (o.table_number ?? '?') : 'ይዞ የሚሄድ';
@@ -303,7 +310,7 @@ function draw() {
   const y = document.querySelector('aside')?.scrollTop || 0;
   const old = tab === 'home' ? el('dash')?.innerHTML : '';
   app.innerHTML = `<aside><div class="logo">R</div>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="go('${t[0]}')"><span>${ICON[t[0]] || '•'}</span>${t[1]}${t[0] === 'notes' ? ' <i class="badge"></i>' : ''}</button>`).join('')}</aside>
-    <div class="page"><header><div><b>${(tabs.find(t => t[0] === tab) || [])[1] || ''}</b><div class="muted">${esc(rest.name)}</div></div><div><button class="btn light" onclick="go('notes')">🔔 <i class="badge"></i></button> <button class="btn light" onclick="logout()">ውጣ</button></div></header>
+    <div class="page"><header><div><b>${(tabs.find(t => t[0] === tab) || [])[1] || ''}</b><div class="muted">${esc(rest.name)}</div></div><button class="btn light" onclick="logout()">ውጣ</button></header>
     <main id="view"></main></div>`;
   document.querySelector('aside').scrollTop = y;
   updateBell();
@@ -517,8 +524,13 @@ function render(r) {
     sections(r).map(([h, rows]) => `<div class="card"><b>${h}</b>${rows.map(x => `<div class="row">${x.map(c => `<span>${esc(c)}</span>`).join('')}</div>`).join('') || '<div class="muted">ምንም የለም</div>'}</div>`).join('') +
     `<div class="noprint">${act('PDF አውጣ (Save as PDF)', 'window.print()')}${act('Excel አውርድ', 'toExcel()', 'light')}${act('ሪፖርቱን አስቀምጥ', 'saveReport()', 'light')}</div>`;
 }
-function toExcel() {
-  if (!window.XLSX) return toast('ኢንተርኔት አረጋግጠህ ገጹን አድስ');
+async function toExcel() {
+  if (!window.XLSX) {
+    toast('በመዘጋጀት ላይ…');
+    try {
+      await new Promise((ok, no) => { const j = document.createElement('script'); j.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'; j.onload = ok; j.onerror = no; document.head.append(j); });
+    } catch { return toast('ኢንተርኔት አረጋግጥ'); }
+  }
   const rows = [[rest.name, rep.d_from, rep.d_to]];
   sections(rep).forEach(([h, x]) => rows.push([], [h], ...x));
   const wb = XLSX.utils.book_new();
