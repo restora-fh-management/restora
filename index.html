@@ -19,6 +19,16 @@ input,select{width:100%;margin:5px 0;background:#fff}
 .btn:disabled{opacity:.5}.full{width:100%;margin-top:8px}.muted{color:#6d7a71;font-size:13px}.late{border:2px solid #d33}
 #msg{position:fixed;left:10px;right:10px;bottom:14px;background:#14231b;color:#fff;padding:13px;border-radius:10px;display:none;z-index:9}
 @media print{header,nav,#msg,.noprint{display:none!important}body{background:#fff}.card{break-inside:avoid}}
+aside{position:fixed;top:0;bottom:0;left:0;width:76px;background:#14231b;overflow-y:auto;padding:10px 6px;text-align:center;color:#fff}
+aside .logo{font-size:28px;font-weight:800;margin:6px 0 12px}
+aside button{display:block;width:100%;border:0;background:none;color:#cfdcd3;border-radius:12px;padding:8px 2px;margin-bottom:4px;font:11px/1.3 system-ui,sans-serif}
+aside button span{display:block;font-size:21px}aside button.on{background:#274535;color:#fff;font-weight:700}
+.page{margin-left:76px}.page header{background:#fff;color:#17211b;border-bottom:1px solid #e1e7e2}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}.grid .card{margin:0}.big{font-size:21px;font-weight:800;margin:6px 0}
+.good{color:#176b45;font-size:13px}.warn{color:#b26a12;font-size:13px}
+.bars{display:flex;align-items:flex-end;gap:6px;height:170px;margin-top:10px}.bars div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;text-align:center;font-size:10px;color:#6d7a71}
+.bars i{display:block;background:#176b45;border-radius:5px 5px 0 0}
+@media print{aside{display:none!important}.page{margin:0}}
 </style>
 </head>
 <body>
@@ -39,6 +49,7 @@ const br = n => Number(n || 0).toLocaleString('en-US') + ' ብር';
 const el = id => document.getElementById(id);
 const STATUS = {pending:'አዲስ', preparing:'እየተሠራ', ready:'ተዘጋጅቷል', served:'ደርሷል', cancelled:'ተሰርዟል'};
 const TABS = [
+  ['home','ዳሽቦርድ',['manager','owner']],
   ['order','ማዘዣ',['waiter','manager','owner']],
   ['list','ኦርደሮች',['waiter','manager','owner','cashier']],
   ['kitchen','ኩሽና',['kitchen','manager','owner']],
@@ -223,10 +234,35 @@ const empty = '<div class="card muted">ምንም የለም</div>';
 function draw() {
   const tabs = TABS.filter(t => t[2].includes(me.role) && !(t[0] === 'report' && me.role === 'cashier' && !me.can_report));
   if (admin) tabs.push(['admin','አስተዳዳሪ']);
-  app.innerHTML = `<header><b>${esc(rest.name)}</b><button class="btn light" onclick="logout()">ውጣ</button></header>
-    <nav>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="go('${t[0]}')">${t[1]}</button>`).join('')}</nav>
-    <main id="view"></main>`;
-  ({order: orderView, list: listView, kitchen: kitchenView, cash: cashView, menu: menuView, report: reportView, drink: () => stationView('drink'), dessert: () => stationView('dessert'), staff: staffView, admin: adminView})[tab]();
+  const y = document.querySelector('aside')?.scrollTop || 0;
+  const old = tab === 'home' ? el('dash')?.innerHTML : '';
+  app.innerHTML = `<aside><div class="logo">R</div>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="go('${t[0]}')"><span>${ICON[t[0]] || '•'}</span>${t[1]}</button>`).join('')}</aside>
+    <div class="page"><header><div><b>${(tabs.find(t => t[0] === tab) || [])[1] || ''}</b><div class="muted">${esc(rest.name)}</div></div><button class="btn light" onclick="logout()">ውጣ</button></header>
+    <main id="view"></main></div>`;
+  document.querySelector('aside').scrollTop = y;
+  if (old) el('view').innerHTML = `<div id="dash">${old}</div>`;
+  ({home: homeView, order: orderView, list: listView, kitchen: kitchenView, cash: cashView, menu: menuView, report: reportView, drink: () => stationView('drink'), dessert: () => stationView('dessert'), staff: staffView, admin: adminView})[tab]();
+}
+const ICON = {home:'▦', order:'➕', list:'☷', kitchen:'🍳', drink:'🥤', dessert:'🍰', cash:'💵', menu:'▤', report:'📊', staff:'👥', admin:'⚙'};
+async function homeView() {
+  const today = iso(new Date());
+  const from = new Date(today + 'T00:00:00Z'); from.setUTCDate(from.getUTCDate() - 6);
+  const {data, error} = await db.rpc('get_report', {rid: me.restaurant_id, d_from: from.toISOString().slice(0, 10), d_to: today});
+  if (tab !== 'home') return;
+  if (error) { el('view').innerHTML = `<div class="card">ዳሽቦርዱን ማምጣት አልተቻለም፦ ${esc(error.message)}</div>`; return; }
+  const days = [...Array(7)].map((_, k) => { const d = new Date(from); d.setUTCDate(d.getUTCDate() + k); const key = d.toISOString().slice(0, 10);
+    return data.days.find(x => x.day === key) || {day: key, orders: 0, sales: 0}; });
+  const now = days[6], prev = days[5], diff = now.orders - prev.orders;
+  const n = orders.filter(o => paid.has(o.id) && iso(new Date(o.created_at)) === today).length;
+  const low = menu.filter(m => m.stock_qty != null && m.stock_qty <= 5);
+  const max = Math.max(1, ...days.map(d => d.sales));
+  const box = (t, v, note, cls = 'good') => `<div class="card"><div class="muted">${t}</div><div class="big">${v}</div><div class="${cls}">${note}</div></div>`;
+  el('view').innerHTML = `<div id="dash"><div class="row"><h2>እንኳን ደህና መጣህ 👋</h2><button class="btn" onclick="go('order')">＋ አዲስ ትዕዛዝ</button></div>
+    <div class="grid">${box('የዛሬ ሽያጭ', br(now.sales), prev.sales ? `${now.sales >= prev.sales ? '↑' : '↓'} ${Math.abs((now.sales - prev.sales) / prev.sales * 100).toFixed(1)}% ከትላንት` : 'የተከፈለ')}
+    ${box('የዛሬ ትዕዛዞች', now.orders, `${diff >= 0 ? '↑' : '↓'} ${Math.abs(diff)} ከትላንት`)}
+    ${box('አማካይ የትዕዛዝ ዋጋ', br(n ? Math.round(now.sales / n) : 0), 'የተከፈሉ ትዕዛዞች')}
+    ${box('እያለቁ ያሉ እቃዎች', low.length, esc(low.map(m => m.name).join('፣ ')) || 'ሁሉም በቂ ነው', low.length ? 'warn' : 'good')}</div>
+    <div class="card"><b>የ7 ቀን ሽያጭ (ብር)</b><div class="bars">${days.map(d => `<div>${Math.round(d.sales) || ''}<i style="height:${d.sales / max * 75}%"></i>${d.day.slice(5)}</div>`).join('')}</div></div></div>`;
 }
 function go(t) { tab = t; draw(); }
 
