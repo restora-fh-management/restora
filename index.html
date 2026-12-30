@@ -580,7 +580,7 @@ function staffView() {
           act('አግድ', set("{status:'inactive',on_duty:false}"), 'light')
         : act('መልስ', set("{status:'active'}"), 'light');
     return `<div class="card"><div class="row"><b>${esc(s.full_name)}</b><span>${ROLE[s.role]}</span></div>
-      <div class="muted">${esc(s.phone)} · ${s.status === 'pending' ? 'ፈቃድ እየጠበቀ' : s.status !== 'active' ? 'ታግዷል' : s.on_duty ? 'ተረኛ' : 'ተረኛ አይደለም'}</div>${b}${s.role === 'cashier' ? act(s.can_report ? 'የሪፖርት ፈቃድ አንሳ' : 'ሪፖርት ፍቀድ', set(`{can_report:${!s.can_report}}`), 'light') : ''}</div>`;
+      <div class="muted">${esc(s.phone)} · ${s.status === 'pending' ? 'ፈቃድ እየጠበቀ' : s.status !== 'active' ? 'ታግዷል' : s.on_duty ? 'ተረኛ' : 'ተረኛ አይደለም'}</div>${s.status === 'active' ? `<span class="muted">ሚና ቀይር</span><select onchange="setRole('${s.id}', this)">${['waiter','kitchen','drink','dessert','cashier'].concat(me.role === 'owner' ? ['manager'] : []).map(r => `<option value="${r}" ${r === s.role ? 'selected' : ''}>${ROLE[r]}</option>`).join('')}</select>` : ''}${b}${s.role === 'cashier' ? act(s.can_report ? 'የሪፖርት ፈቃድ አንሳ' : 'ሪፖርት ፍቀድ', set(`{can_report:${!s.can_report}}`), 'light') : ''}</div>`;
   }).join('') || empty);
   showResets();
 }
@@ -603,6 +603,12 @@ async function staffSet(id, change) {
   const {error} = await db.from('restaurant_members').update(change).eq('id', id);
   if (error) toast('አልተቻለም፦ ' + error.message);
   await load(); draw();
+}
+async function setRole(id, box) {
+  const s = staff.find(x => x.id === id), name = box.options[box.selectedIndex].text;
+  if (!confirm(`${s.full_name} ወደ «${name}» ይቀየር?`)) { box.value = s.role; return; }
+  box.disabled = true;
+  await staffSet(id, {role: box.value, can_report: false});
 }
 async function staffRemove(id) {
   const {error} = await db.from('restaurant_members').delete().eq('id', id);
