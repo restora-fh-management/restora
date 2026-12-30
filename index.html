@@ -29,6 +29,10 @@ aside button span{display:block;font-size:21px}aside button.on{background:#27453
 .bars{display:flex;align-items:flex-end;gap:6px;height:170px;margin-top:10px}.bars div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;text-align:center;font-size:10px;color:#6d7a71}
 .bars i{display:block;background:#176b45;border-radius:5px 5px 0 0}
 @media print{aside{display:none!important}.page{margin:0}}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}.stats .card{margin:0}
+.tbl{overflow-x:auto;padding:0}table{width:100%;min-width:540px;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:10px;border-bottom:1px solid #eef1ee}th{font-size:11px;color:#6d7a71}
+.pill{background:#e8f4ed;color:#176b45;border:0;border-radius:20px;padding:4px 9px;font-size:12px}.pill.off{background:#fdecec;color:#a52a2a}
+td .btn{padding:7px 9px;font-size:13px;margin-right:4px}
 </style>
 </head>
 <body>
@@ -347,27 +351,45 @@ async function pay(id) {
   await load(); draw();
 }
 
+const CATS = {kitchen:'ምግብ', drink:'መጠጥ', dessert:'ጣፋጭ'};
 function menuView() {
-  el('view').innerHTML = `<form class="card" id="new">
-      <b>አዲስ እቃ</b>
-      <input id="n" placeholder="ስም" required>
-      <select id="st">${stationOptions()}</select>
-      <input id="p" type="number" min="0" step="0.01" placeholder="ዋጋ (ብር)" required>
-      <input id="s" type="number" min="0" placeholder="ብዛት (ባዶ ከሆነ አይቆጠርም)">
-      <button class="btn full">ጨምር</button></form>
-    ${menu.map(m => `<div class="card"><div class="row"><b>${esc(m.name)}</b><span>${br(m.price)}</span></div>
-      <div class="muted">${m.available ? 'ይሸጣል' : 'ተደብቋል'}${m.stock_qty == null ? '' : ' · የቀረ ' + m.stock_qty}</div>
-      <select onchange="update('${m.id}',{station:this.value})">${stationOptions(m.station)}</select>
-      <div class="row"><button class="btn light full" onclick="stock('${m.id}')">ብዛት ቀይር</button>
-      <button class="btn light full" onclick="update('${m.id}',{available:${!m.available}})">${m.available ? 'ደብቅ' : 'አሳይ'}</button></div>${act('ሰርዝ', `removeItem('${m.id}')`, 'red')}</div>`).join('')}`;
-  el('new').onsubmit = async e => {
+  const active = menu.filter(m => m.available).length;
+  const stat = (t, v) => `<div class="card"><div class="muted">${t}</div><div class="big">${v}</div></div>`;
+  el('view').innerHTML = `<div class="row"><h2>የሜኑ አስተዳደር</h2><button class="btn" onclick="itemForm()">＋ እቃ ጨምር</button></div>
+    <div id="form"></div>
+    <div class="stats">${stat('የሜኑ እቃዎች', menu.length)}${stat('ምድቦች', new Set(menu.map(m => m.station)).size)}${stat('ገንዘብ', 'ETB')}${stat('የሚሸጡ', active)}</div>
+    <div class="card"><input id="find" placeholder="ሜኑ ፈልግ…" oninput="menuRows()"></div>
+    <div class="card tbl"><table><thead><tr><th>ስም</th><th>ምድብ</th><th>ዋጋ</th><th>ሁኔታ</th><th>ተግባር</th></tr></thead><tbody id="rows"></tbody></table></div>`;
+  menuRows();
+}
+function menuRows() {
+  const q = el('find').value.trim().toLowerCase();
+  el('rows').innerHTML = menu.filter(m => m.name.toLowerCase().includes(q)).map(m => `<tr>
+    <td><b>${esc(m.name)}</b>${m.stock_qty == null ? '' : `<div class="muted">የቀረ ${m.stock_qty}</div>`}</td><td>${CATS[m.station]}</td><td>${br(m.price)}</td>
+    <td><button class="pill ${m.available ? '' : 'off'}" onclick="update('${m.id}',{available:${!m.available}})">${m.available ? 'ይሸጣል' : 'ተደብቋል'}</button></td>
+    <td style="white-space:nowrap"><button class="btn light" onclick="itemForm('${m.id}')">አስተካክል</button><button class="btn red" onclick="removeItem('${m.id}')">ሰርዝ</button></td></tr>`).join('')
+    || '<tr><td colspan="5" class="muted">ምንም የለም</td></tr>';
+}
+function itemForm(id) {
+  const m = menu.find(x => x.id === id);
+  el('form').innerHTML = `<form class="card" id="item"><b>${m ? 'እቃ አስተካክል' : 'አዲስ እቃ'}</b>
+    <span class="muted">ስም</span><input id="n" required value="${esc(m?.name)}">
+    <span class="muted">ምድብ</span><select id="st">${stationOptions(m?.station)}</select>
+    <span class="muted">ዋጋ (ብር)</span><input id="p" type="number" min="0" step="0.01" required value="${m ? m.price : ''}">
+    <span class="muted">ብዛት (ባዶ ከሆነ አይቆጠርም)</span><input id="s" type="number" min="0" step="1" value="${m?.stock_qty ?? ''}">
+    <button class="btn full">${m ? 'አስቀምጥ' : 'ጨምር'}</button><button type="button" class="btn light full" onclick="el('form').innerHTML=''">ተው</button></form>`;
+  el('form').scrollIntoView();
+  el('item').onsubmit = async e => {
     e.preventDefault();
-    const s = el('s').value;
-    const {error} = await db.from('menu_items').insert({id: uuid(), restaurant_id: me.restaurant_id,
-      name: el('n').value.trim(), station: el('st').value, price: Number(el('p').value), available: true,
-      stock_qty: s === '' ? null : parseInt(s, 10), created_at: new Date().toISOString()});
-    if (error) return toast('አልተጨመረም፦ ' + error.message);
-    await load(); draw(); toast('ተጨምሯል ✅');
+    const q = el('s').value;
+    const data = {name: el('n').value.trim(), station: el('st').value, price: Number(el('p').value), stock_qty: q === '' ? null : parseInt(q, 10)};
+    if (!data.name) return toast('ስም ጻፍ');
+    // ብዛቱ ካልተነካ አይላክም (በመሃል የተሸጠውን እንዳይመልስ)
+    if (m && q === String(m.stock_qty ?? '')) delete data.stock_qty;
+    const {error} = m ? await db.from('menu_items').update(data).eq('id', id)
+      : await db.from('menu_items').insert({...data, id: uuid(), restaurant_id: me.restaurant_id, available: true, created_at: new Date().toISOString()});
+    if (error) return toast('አልተቀመጠም፦ ' + error.message);
+    await load(); draw(); toast('ተቀምጧል ✅');
   };
 }
 async function removeItem(id) {
