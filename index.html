@@ -169,6 +169,7 @@ async function start() {
   admin = (await db.rpc('is_app_admin')).data === true;
   tab = TABS.find(t => t[2].includes(me.role))[0];
   await load(); draw(); loadNotes();
+  if (window.Notification?.permission === 'granted' && window.PushManager) subscribePush().catch(() => {});
   if (started) return;
   started = true;
   db.channel('notes').on('postgres_changes', {event: 'INSERT', schema: 'public', table: 'notifications', filter: 'user_id=eq.' + me.user_id}, () => setTimeout(loadNotes, 300)).subscribe();
@@ -249,7 +250,7 @@ function notesView() {
       <label class="row">ድምፅ <input type="checkbox" style="width:24px;height:24px" ${pref('sound', '1') === '1' ? 'checked' : ''} onchange="setPref('sound', this.checked ? '1' : '0')"></label>
       <span class="muted">የድምፅ መጠን</span><input type="range" min="0.1" max="1" step="0.1" value="${pref('volume', '0.7')}" onchange="setPref('volume', this.value); beep('notice')">
       ${act('ድምፅ ሞክር', "beep('kitchen'); navigator.vibrate?.(300)", 'light')}
-      ${window.Notification && Notification.permission === 'default' ? act('የስልክ ማሳወቂያ ፍቀድ', 'Notification.requestPermission().then(draw)', 'light') : ''}</div>
+      ${act('📲 አፑ ሲዘጋም ማሳወቂያ አብራ', 'enablePush()')}</div>
     ${isBoss(me) ? `<div class="card"><b>መመሪያ ላክ</b><select id="to"><option value="all">ለሁሉም</option><option value="waiter">አስተናጋጅ</option><option value="kitchen">ኩሽና</option><option value="drink">መጠጥ ክፍል</option><option value="dessert">ጣፋጭ ክፍል</option><option value="cashier">ካሸር</option></select>
       <input id="note" placeholder="መልዕክት">${act('ላክ', 'sendNotice()')}</div>` : ''}
     ${act('ሁሉንም እንደተነበበ ምልክት አድርግ', 'markRead()', 'light')}<div id="list" style="margin-top:10px"></div>`;
@@ -314,12 +315,11 @@ const empty = '<div class="card muted">ምንም የለም</div>';
 
 function draw() {
   const tabs = TABS.filter(t => t[2].includes(me.role) && !(t[0] === 'report' && me.role === 'cashier' && !me.can_report));
-  tabs.push(['notes','ማሳወቂያ']);
   if (admin) tabs.push(['admin','አስተዳዳሪ']);
   const y = document.querySelector('aside')?.scrollTop || 0;
   const old = tab === 'home' ? el('dash')?.innerHTML : '';
-  app.innerHTML = `<aside><div class="logo">R</div>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="go('${t[0]}')"><span>${ICON[t[0]] || '•'}</span>${t[1]}${t[0] === 'notes' ? ' <i class="badge"></i>' : ''}${['kitchen','drink','dessert'].includes(t[0]) ? ` <i class="count" data-st="${t[0]}"></i>` : ''}</button>`).join('')}</aside>
-    <div class="page"><header><div><b>${(tabs.find(t => t[0] === tab) || [])[1] || ''}</b><div class="muted">${esc(rest.name)}</div></div><button class="btn light" onclick="logout()">ውጣ</button></header>
+  app.innerHTML = `<aside><div class="logo">R</div>${tabs.map(t => `<button class="${t[0] === tab ? 'on' : ''}" onclick="go('${t[0]}')"><span>${ICON[t[0]] || '•'}</span>${t[1]}${['kitchen','drink','dessert'].includes(t[0]) ? ` <i class="count" data-st="${t[0]}"></i>` : ''}</button>`).join('')}</aside>
+    <div class="page"><header><div><b>${tab === 'notes' ? 'ማሳወቂያ' : (tabs.find(t => t[0] === tab) || [])[1] || ''}</b><div class="muted">${esc(rest.name)}</div></div><div><button class="btn light" aria-label="ማሳወቂያ" onclick="go('notes')">🔔 <i class="badge"></i></button> <button class="btn light" onclick="logout()">ውጣ</button></div></header>
     <main id="view"></main></div>`;
   document.querySelector('aside').scrollTop = y;
   updateBell(); stationCounts();
@@ -634,7 +634,33 @@ async function removeShop(rid) {
   adminView();
 }
 
-async function logout() { await db.auth.signOut(); location.reload(); }
+const PUSH = 'https://twjrtdblqxwyuwuazvnn.supabase.co/functions/v1/push';
+async function subscribePush() {
+  const sw = await navigator.serviceWorker.ready;
+  let sub = await sw.pushManager.getSubscription();
+  if (!sub) {
+    const {publicKey} = await (await fetch(PUSH)).json();
+    if (!publicKey) throw new Error('የ push ሰርቨሩ አልተዘጋጀም');
+    const key = Uint8Array.from(atob(publicKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    sub = await sw.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: key});
+  }
+  const {error} = await db.rpc('save_push', {p_sub: sub.toJSON()});
+  if (error) throw error;
+}
+async function enablePush() {
+  if (!window.PushManager || !window.Notification) return toast('ይህ ብሮውዘር አይደግፍም፤ Chrome ተጠቀም');
+  if (await Notification.requestPermission() !== 'granted') return toast('ማሳወቂያ ተከልክሏል፤ በ Chrome ቅንብር ፍቀድ');
+  try { await subscribePush(); toast('ማሳወቂያ በርቷል ✅'); }
+  catch (e) { toast('አልተሳካም፦ ' + e.message); }
+}
+
+async function logout() {
+  try {
+    const sub = await (await navigator.serviceWorker?.getRegistration())?.pushManager.getSubscription();
+    if (sub) await db.rpc('remove_push', {p_endpoint: sub.endpoint});
+  } catch {}
+  await db.auth.signOut(); location.reload();
+}
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 start();
 </script>

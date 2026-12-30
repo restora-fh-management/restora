@@ -1,10 +1,11 @@
-// ሁልጊዜ ከኢንተርኔት ያመጣል፤ ኢንተርኔት ከሌለ የተቀመጠውን ገጽ ያሳያል
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', e => e.waitUntil(clients.claim()));
-self.addEventListener('fetch', e => {
-  if (e.request.mode !== 'navigate') return;
-  e.respondWith(fetch(e.request).then(res => {
-    if (res.ok) { const copy = res.clone(); caches.open('restora').then(c => c.put('page', copy)); }
-    return res;
-  }).catch(() => caches.match('page')));
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', () => {});
+self.addEventListener('push', e => {
+  const n = e.data ? e.data.json() : {title: 'RESTORA FH', body: ''};
+  e.waitUntil(self.registration.showNotification(n.title, {body: n.body, tag: n.id, icon: 'icon-192.png', vibrate: [300, 150, 300]}));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({type: 'window'}).then(l => l.length ? l[0].focus() : self.clients.openWindow('./')));
 });
