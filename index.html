@@ -585,6 +585,7 @@ function staffView() {
       <div class="muted">${esc(s.phone)} · ${s.status === 'pending' ? 'ፈቃድ እየጠበቀ' : s.status !== 'active' ? 'ታግዷል' : s.on_duty ? 'ተረኛ' : 'ተረኛ አይደለም'}</div>${s.status === 'active' ? `<span class="muted">ሚና ቀይር</span><select onchange="setRole('${s.id}', this)">${['waiter','kitchen','drink','dessert','cashier'].concat(me.role === 'owner' ? ['manager'] : []).map(r => `<option value="${r}" ${r === s.role ? 'selected' : ''}>${ROLE[r]}</option>`).join('')}</select>` : ''}${b}${s.role === 'cashier' ? act(s.can_report ? 'የሪፖርት ፈቃድ አንሳ' : 'ሪፖርት ፍቀድ', set(`{can_report:${!s.can_report}}`), 'light') : ''}</div>`;
   }).join('') || empty);
   showResets();
+  showProfileRequests();
   loadFaces();
 }
 let faces = {};
@@ -609,7 +610,8 @@ function profileView() {
       <label class="btn light full" style="display:block">📷 ፎቶ ቀይር<input type="file" accept="image/*" hidden onchange="setPhoto(this)"></label></div>
     <form class="card" id="prof"><span class="muted">ስም</span><input id="pn" required value="${esc(me.full_name)}">
       <span class="muted">ስልክ ቁጥር</span><input id="pp" inputmode="tel" required value="${esc(me.phone)}">
-      <button class="btn full">አስቀምጥ</button></form>
+      <button class="btn full">${me.role === 'owner' ? 'አስቀምጥ' : 'ለፈቃድ ላክ'}</button>
+      ${me.role === 'owner' ? '' : '<div class="muted">ስምና ስልክ የሚቀየረው ማናጀር ሲፈቅድ ብቻ ነው።</div>'}</form>
     <div class="card"><b>የስልክ ማሳወቂያ</b><div id="ps" class="muted">በመፈተሽ ላይ…</div>
       ${act('ማሳወቂያ አብራ / እንደገና አገናኝ', 'reconnectPush()')}${act('ሙከራ ማሳወቂያ ላክ', 'testPush()', 'light')}</div>`;
   el('prof').onsubmit = saveProfile;
@@ -619,10 +621,12 @@ async function saveProfile(e) {
   e.preventDefault();
   const name = el('pn').value.trim(), phone = el('pp').value.replace(/\D/g, '');
   const changed = phone !== String(me.phone || '').replace(/\D/g, '');
-  if (changed && !confirm(`ስልክ ቁጥርህ ወደ ${phone} ይቀየር? ከዚህ በኋላ የምትገባው በዚህ ቁጥር ነው።`)) return;
-  const {error} = await db.rpc('update_profile', {p_name: name, p_phone: phone});
-  if (error) return toast('አልተቀመጠም፦ ' + error.message);
-  me.full_name = name; me.phone = phone; toast('ተቀምጧል ✅');
+  if (changed && !confirm(`ስልክ ቁጥርህ ወደ ${phone} ይቀየር? ${me.role === 'owner' ? '' : 'ከተፈቀደ በኋላ '}የምትገባው በዚህ ቁጥር ይሆናል።`)) return;
+  const {data, error} = await db.rpc('update_profile', {p_name: name, p_phone: phone});
+  if (error) return toast('አልተሳካም፦ ' + error.message);
+  if (data === 'saved') { me.full_name = name; me.phone = phone; return toast('ተቀምጧል ✅'); }
+  el('pn').value = me.full_name; el('pp').value = me.phone || '';
+  toast('ጥያቄህ ለማናጀር ተልኳል ⏳');
 }
 async function setPhoto(input) {
   const file = input.files[0];
@@ -670,6 +674,26 @@ async function testPush() {
   const {data, error} = await db.rpc('test_push');
   if (error) return toast('አልተላከም፦ ' + error.message);
   toast(data ? 'ተልኳል፤ አፑን ዝጋና ጠብቅ' : 'ስልክህ ገና አልተገናኘም፤ መጀመሪያ «አብራ» ንካ');
+}
+
+async function showProfileRequests() {
+  const {data} = await db.rpc('list_profile_requests', {rid: me.restaurant_id});
+  if (tab !== 'staff' || !Array.isArray(data)) return;
+  document.getElementById('preqs')?.remove();
+  if (!data.length) return;
+  const box = document.createElement('div');
+  box.id = 'preqs';
+  box.innerHTML = data.map(r => `<div class="card"><b>✏️ የስም/ስልክ መቀየር ጥያቄ</b>
+    <div>ስም፦ ${esc(r.old_name)} → <b>${esc(r.name)}</b></div>
+    <div>ስልክ፦ ${esc(r.old_phone)} → <b>${esc(r.phone)}</b></div>
+    ${act('ፍቀድ', `decideProfile('${esc(r.user_id)}',true)`)}${act('ከልክል', `decideProfile('${esc(r.user_id)}',false)`, 'light')}</div>`).join('');
+  el('view').prepend(box);
+}
+async function decideProfile(uid, ok) {
+  if (ok && !confirm('ጠያቂውን በአካል ወይም በስልክ አረጋግጠሃል?')) return;
+  const {error} = await db.rpc('decide_profile', {p_user: uid, p_ok: ok});
+  if (error) return toast('አልተሳካም፦ ' + error.message);
+  await load(); draw(); toast(ok ? 'ተፈቅዷል ✅' : 'ተከልክሏል');
 }
 
 async function showResets() {
